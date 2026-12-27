@@ -1,5 +1,5 @@
-// Claude Duo: opens a second Claude desktop app with its own login, keeps the
-// chat mirror running, and gives that app's windows their own icon and taskbar button.
+// Claude Duo: opens a second Claude desktop app with its own login that shares the main
+// Claude folder, keeps the helper running, and gives that app its own icon and taskbar button.
 using System;
 using System.Collections;
 using System.Diagnostics;
@@ -13,14 +13,14 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Claude Duo")]
 [assembly: AssemblyProduct("Claude Duo")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
 
 static class ClaudeDuo {
     const string AppId = "ClaudeDuo.Desktop";
     static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    static readonly string Personal = Path.Combine(Home, ".claude");
-    // Folder names stay as first created, so an existing sign-in is kept.
-    static readonly string Work = Path.Combine(Home, ".claude-work");
+    static readonly string Shared = Path.Combine(Home, ".claude"); // chats, logs and settings of both apps
+    static readonly string OldFolder = Path.Combine(Home, ".claude-work"); // version 1 kept copies here
+    // This name stays as first created, so an existing sign-in is kept.
     static readonly string Profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude-Work");
     static readonly string State = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeDuo");
 
@@ -38,24 +38,31 @@ static class ClaudeDuo {
             if (n.StartsWith("CLAUDE") || n.StartsWith("ANTHROPIC")) Environment.SetEnvironmentVariable((string)v.Key, null);
         }
         using (var mutex = new Mutex(false, "Local\\ClaudeDuo")) {
-            Setup();
-            OpenClaude(); // when already open, this brings its window forward
-            // Another Claude Duo is normally in charge. The short wait covers one that is just closing.
-            bool mine; try { mine = mutex.WaitOne(5000); } catch (AbandonedMutexException) { mine = true; }
-            if (mine) try { Supervise(); } finally { mutex.ReleaseMutex(); }
+            Directory.CreateDirectory(Path.Combine(Shared, "projects")); Directory.CreateDirectory(Profile);
+            bool mine = false;
+            if (NeedsMerge()) {
+                const string ask = "Claude Duo now keeps all chats in one folder, shared by both apps.\n\nTo move your chats over, quit the second Claude app from its tray icon, wait a minute, then open Claude Duo again.";
+                if (FindClaude() != null || !(mine = Take(mutex, 45000))) { MessageBox.Show(ask, "Claude Duo", MessageBoxButtons.OK, MessageBoxIcon.Information); return 0; }
+            }
+            try {
+                if (mine && NeedsMerge()) Merge();
+                OpenClaude(); // when already open, this brings its window forward
+                // Another Claude Duo is normally in charge. The short wait covers one that is just closing.
+                if (!mine) mine = Take(mutex, 5000);
+                if (mine) Supervise();
+            } finally { if (mine) mutex.ReleaseMutex(); }
         }
         return 0;
     }
 
-    static void Setup() {
-        foreach (string d in new[] { Work, Path.Combine(Work, "projects"), Path.Combine(Work, "sessions"), Profile }) Directory.CreateDirectory(d);
-        foreach (string n in new[] { "skills", "agents", "commands" }) {
-            string from = Path.Combine(Personal, n), to = Path.Combine(Work, n);
-            if (Directory.Exists(from) && !Directory.Exists(to)) Hidden("cmd.exe", "/c mklink /J \"" + to + "\" \"" + from + "\"").WaitForExit();
-        }
-        foreach (string n in new[] { "settings.json", "CLAUDE.md" }) {
-            string from = Path.Combine(Personal, n), to = Path.Combine(Work, n);
-            if (File.Exists(from) && !File.Exists(to)) File.Copy(from, to);
+    static bool Take(Mutex m, int ms) { try { return m.WaitOne(ms); } catch (AbandonedMutexException) { return true; } }
+
+    static bool NeedsMerge() { return Directory.Exists(OldFolder) && File.Exists(Path.Combine(State, "state.json")); }
+    static void Merge() {
+        string backup = Path.Combine(Home, ".claude-duo-backup", DateTime.Now.ToString("yyyy-MM-dd-HHmmss"));
+        using (var p = Helper("--merge \"" + OldFolder + "\" \"" + backup + "\"")) {
+            p.WaitForExit();
+            if (p.ExitCode != 0) throw new Exception("Your chats could not be moved to the shared folder yet, so the second app was not opened. Nothing was deleted.\n\nClose Claude, then try again. Details: " + Path.Combine(State, "helper.log"));
         }
     }
 
@@ -69,17 +76,16 @@ static class ClaudeDuo {
         string exe = Path.Combine(dir, "app\\Claude.exe");
         if (dir == "" || !File.Exists(exe)) throw new Exception("The Claude desktop app was not found. Install or update it, then try again.");
         var start = new ProcessStartInfo(exe, "--user-data-dir=\"" + Profile + "\"") { UseShellExecute = false };
-        start.EnvironmentVariables["CLAUDE_CONFIG_DIR"] = Work;
         Process.Start(start);
     }
 
-    static Process StartMirror() {
-        string script = Path.Combine(State, "mirror.mjs");
-        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("mirror.mjs")) using (var f = File.Create(script)) s.CopyTo(f);
+    static Process Helper(string args) {
+        string script = Path.Combine(State, "helper.mjs");
+        using (Stream r = Assembly.GetExecutingAssembly().GetManifestResourceStream("helper.mjs")) using (var f = File.Create(script)) r.CopyTo(f);
         string node = "node.exe";
         string std = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs\\node.exe");
         if (File.Exists(std)) node = std;
-        return Hidden(node, "\"" + script + "\" \"" + Personal + "\" \"" + Work + "\" \"" + State + "\" --parent " + Process.GetCurrentProcess().Id);
+        return Hidden(node, "\"" + script + "\" \"" + Shared + "\" \"" + State + "\" " + args);
     }
 
     // Returns an open process handle, so Windows cannot give the same id to another program meanwhile.
@@ -97,25 +103,25 @@ static class ClaudeDuo {
     }
 
     static void Supervise() {
-        Process claude = null, mirror = null;
-        DateTime mirrorNext = DateTime.MinValue, lastSeen = DateTime.Now;
+        Process claude = null, helper = null;
+        DateTime helperNext = DateTime.MinValue, lastSeen = DateTime.Now;
         IntPtr big = LoadOwnIcon(256), small = LoadOwnIcon(32);
         while (true) {
             if (claude == null || claude.HasExited) claude = FindClaude();
             if (claude != null) lastSeen = DateTime.Now;
-            else if (DateTime.Now - lastSeen > TimeSpan.FromSeconds(30)) return; // closed for good; the mirror follows
+            else if (DateTime.Now - lastSeen > TimeSpan.FromSeconds(30)) return; // closed for good; the helper follows
 
-            if (mirror != null && mirror.HasExited) {
-                bool busy = mirror.ExitCode == 3; // another mirror is already doing the work
-                if (!busy) Log("mirror stopped, code " + mirror.ExitCode);
-                mirrorNext = DateTime.Now.AddSeconds(busy ? 60 : 15);
-                mirror = null;
+            if (helper != null && helper.HasExited) {
+                bool busy = helper.ExitCode == 3; // another helper is already doing the work
+                if (!busy) Log("helper stopped, code " + helper.ExitCode);
+                helperNext = DateTime.Now.AddSeconds(busy ? 60 : 15);
+                helper = null;
             }
-            if (mirror == null && DateTime.Now >= mirrorNext) {
-                mirrorNext = DateTime.Now.AddSeconds(15);
-                try { mirror = StartMirror(); }
+            if (helper == null && DateTime.Now >= helperNext) {
+                helperNext = DateTime.Now.AddSeconds(15);
+                try { helper = Helper("--parent " + Process.GetCurrentProcess().Id); }
                 catch (Exception e) {
-                    if (LogOnce("mirror: ", e)) ThreadPool.QueueUserWorkItem(delegate { MessageBox.Show("Claude is open, but chats are not being mirrored: " + e.Message, "Claude Duo"); });
+                    if (LogOnce("helper: ", e)) ThreadPool.QueueUserWorkItem(delegate { MessageBox.Show("Claude is open, but new chats may not show in both apps: " + e.Message, "Claude Duo"); });
                 }
             }
             if (claude != null) try { Brand(claude.Id, big, small); BrandTray(claude.Id, small); } catch (Exception e) { LogOnce("icon: ", e); }

@@ -1,6 +1,7 @@
 # Local data that must never be published
 .claude/
 .claude-work/
+.claude-duo-backup/
 *.jsonl
 *.log
 *.pid

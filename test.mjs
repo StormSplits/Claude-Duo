@@ -1,48 +1,58 @@
-// Runs the mirror against throwaway folders only.
+// Runs the helper against throwaway folders only.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
-import { randomUUID } from 'node:crypto'; import assert from 'node:assert/strict'; import { spawn, spawnSync } from 'node:child_process';
-const T = fs.mkdtempSync(path.join(os.tmpdir(), 'duo-')), a = `${T}/a`, b = `${T}/b`, st = `${T}/state`;
-for (const r of [a, b]) for (const d of ['projects/p', 'sessions']) fs.mkdirSync(`${r}/${d}`, { recursive: true });
+import assert from 'node:assert/strict'; import { spawn, spawnSync } from 'node:child_process';
+const T = fs.mkdtempSync(path.join(os.tmpdir(), 'duo-')), M = `${T}/main`, st = `${T}/state`, P = `${M}/projects/p`;
+fs.mkdirSync(`${P}`, { recursive: true });
 const line = (n, ep = 'claude-desktop') => JSON.stringify({ type: 'user', n, entrypoint: ep, text: 'é "entrypoint":"claude-desktop"' }) + '\n';
-const once = () => { const r = spawnSync(process.execPath, ['mirror.mjs', a, b, st, '--once'], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
-const rd = f => fs.readFileSync(f, 'utf8'), wait = ms => new Promise(r => setTimeout(r, ms));
-const ok = m => console.log('ok  ' + m);
-fs.writeFileSync(`${b}/projects/p/w.jsonl`, line(1)); fs.writeFileSync(`${a}/projects/p/h.jsonl`, line(1)); once();
-assert.equal(rd(`${a}/projects/p/w.jsonl`), line(1, 'cli')); assert.equal(rd(`${b}/projects/p/h.jsonl`), line(1, 'cli')); ok('both directions copy; label changed, chat text untouched');
-assert.equal(rd(`${b}/projects/p/w.jsonl`), line(1)); ok('original unchanged');
-const half = line(2); fs.appendFileSync(`${b}/projects/p/w.jsonl`, half.slice(0, 20)); once(); assert.equal(rd(`${a}/projects/p/w.jsonl`), line(1, 'cli'));
-fs.appendFileSync(`${b}/projects/p/w.jsonl`, half.slice(20)); once(); assert.equal(rd(`${a}/projects/p/w.jsonl`), line(1, 'cli') + line(2, 'cli')); ok('half-written line waits until complete');
-fs.rmSync(`${st}/state.json`); once(); fs.appendFileSync(`${b}/projects/p/w.jsonl`, line(3)); once(); assert.equal(rd(`${a}/projects/p/w.jsonl`), line(1, 'cli') + line(2, 'cli') + line(3, 'cli')); assert.equal(rd(`${b}/projects/p/w.jsonl`), line(1) + line(2) + line(3)); ok('lost state: nothing overwritten, live updates carry on');
-fs.writeFileSync(`${b}/projects/p/c.jsonl`, line(1)); once(); const s = JSON.parse(rd(`${st}/state.json`)); s['p/c.jsonl'].a = s['p/c.jsonl'].b = 0; fs.writeFileSync(`${st}/state.json`, JSON.stringify(s));
-fs.appendFileSync(`${b}/projects/p/c.jsonl`, line(2)); once(); assert.equal(rd(`${a}/projects/p/c.jsonl`), line(1, 'cli') + line(2, 'cli')); ok('recovers from a crash without duplicates');
-fs.appendFileSync(`${a}/projects/p/c.jsonl`, line('mine', 'cli')); fs.appendFileSync(`${b}/projects/p/c.jsonl`, line(3)); once();
-assert.ok(rd(`${a}/projects/p/c.jsonl`).endsWith(line('mine', 'cli'))); assert.ok(rd(`${b}/projects/p/c.jsonl`).endsWith(line(3))); ok('chat continued on both sides: both kept');
-fs.writeFileSync(`${b}/projects/p/o.jsonl`, line(1)); const old = new Date(Date.now() - 10 * 864e5); fs.utimesSync(`${b}/projects/p/o.jsonl`, old, old); once();
-assert.ok(Date.now() - fs.statSync(`${a}/projects/p/o.jsonl`).mtimeMs < 48 * 36e5); ok('10-day-old chat stays inside the 48h window');
-fs.rmSync(`${b}/projects/p/o.jsonl`); once(); assert.ok(!fs.existsSync(`${a}/projects/p/o.jsonl`)); ok('deleting the original removes its copy');
-fs.writeFileSync(`${b}/sessions/${process.pid}.json`, JSON.stringify({ pid: process.pid, sessionId: 'w', procStart: '1', messagingSocketPath: 'x' })); once();
-const m = JSON.parse(rd(`${a}/sessions/${process.pid}.json`)); assert.equal(m.procStart, '1'); assert.equal(m.messagingSocketPath, undefined); ok('running status mirrored');
-fs.rmSync(`${b}/sessions/${process.pid}.json`); once(); assert.ok(!fs.existsSync(`${a}/sessions/${process.pid}.json`)); ok('running status cleared');
-const p = spawn(process.execPath, ['mirror.mjs', a, b, st]); await wait(1500);
-const t0 = Date.now(); fs.writeFileSync(`${b}/projects/p/live.jsonl`, line(1)); while (!fs.existsSync(`${a}/projects/p/live.jsonl`) && Date.now() - t0 < 5000) await wait(20);
-const ms = Date.now() - t0; assert.ok(ms < 2000); ok(`live: new chat copied after ${ms} ms`);
-assert.match(spawnSync(process.execPath, ['mirror.mjs', a, b, st], { encoding: 'utf8' }).stderr, /already running/); ok('second mirror refuses to start');
-p.kill(); await wait(300);
-const A = `${a}/projects/p`, B = `${b}/projects/p`, add = (f, ...l) => fs.appendFileSync(f, l.join(''));
-add(`${B}/r.jsonl`, line(1)); once(); add(`${A}/r.jsonl`, line('reply', 'cli')); once(); assert.equal(rd(`${B}/r.jsonl`), line(1) + line('reply', 'cli'));
-add(`${B}/r.jsonl`, line(4)); once(); assert.equal(rd(`${A}/r.jsonl`), line(1, 'cli') + line('reply', 'cli') + line(4, 'cli')); ok('reply or rename in the other app syncs back, then forward again');
-fs.rmSync(`${B}/r.jsonl`); once(); once(); assert.ok(fs.existsSync(`${A}/r.jsonl`)); assert.ok(!fs.existsSync(`${B}/r.jsonl`)); ok('deleting a chat the other side continued: kept there, not copied back');
-add(`${B}/t.jsonl`, line(1), line(2)); once(); fs.writeFileSync(`${B}/t.jsonl`, line(1) + line('new')); once(); add(`${B}/t.jsonl`, line(5)); once(); assert.equal(rd(`${A}/t.jsonl`), line(1, 'cli') + line('new', 'cli') + line(5, 'cli')); fs.writeFileSync(`${B}/t.jsonl`, line(1)); once(); once(); assert.equal(rd(`${B}/t.jsonl`), line(1)); assert.equal(rd(`${A}/t.jsonl`), line(1, 'cli')); ok('app rewrote or shortened its file: copy follows, removed lines stay removed');
-add(`${B}/k.jsonl`, line(1)); once(); add(`${B}/k.jsonl`, line(2)); add(`${A}/k.jsonl`, line(2, 'cli').slice(0, 30)); once(); once(); assert.equal(rd(`${A}/k.jsonl`), line(1, 'cli') + line(2, 'cli')); ok('half-copied line after power loss is completed');
-add(`${B}/m.jsonl`, line(1)); once(); add(`${A}/m.jsonl`, '{"half'); add(`${B}/m.jsonl`, line(2)); once(); assert.equal(rd(`${A}/m.jsonl`), line(1, 'cli') + '{"half'); ok('never writes into the middle of a line being written');
-const v = JSON.parse(rd(`${st}/state.json`)); add(`${B}/v1.jsonl`, line(1)); add(`${A}/v1.jsonl`, line(1, 'cli')); v['p/v1.jsonl'] = { origin: 'b', read: line(1).length + 1, wrote: line(1, 'cli').length + 1 }; fs.writeFileSync(`${st}/state.json`, JSON.stringify(v)); add(`${B}/v1.jsonl`, line(2)); once(); assert.equal(rd(`${A}/v1.jsonl`), line(1, 'cli') + line(2, 'cli')); ok('records from the first version still work');
-const big = JSON.stringify({ x: 'y'.repeat(20 << 20), entrypoint: 'claude-desktop' }) + '\n'; add(`${B}/big.jsonl`, line(1), big, line(2)); once(); assert.equal(rd(`${A}/big.jsonl`), line(1, 'cli') + big.replace('claude-desktop', 'cli') + line(2, 'cli')); ok('a 20 MB single line copies intact');
-const par = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e3)']); const q = spawn(process.execPath, ['mirror.mjs', a, b, st, '--parent', String(par.pid)]); await wait(1500); assert.equal(q.exitCode, null); par.kill(); await wait(2500); assert.equal(q.exitCode, 0); ok('mirror stops when Claude Duo closes'); // random back-and-forth: both sides must always end up equal
-const norm = f => rd(f).replaceAll('"entrypoint":"claude-desktop"', '"entrypoint":"cli"'); const f = `${randomUUID()}.jsonl`; add(`${B}/${f}`, line(0));
-for (let i = 0; i < 12; i++) { once(); add(`${Math.random() < .5 ? A : B}/${f}`, line(i), line(i + .5)); } once(); assert.equal(norm(`${A}/${f}`), norm(`${B}/${f}`)); assert.equal(rd(`${A}/${f}`).split('\n').length, 26); ok('random turns on both sides stay identical');
-// used in both apps, then idle
-const ages = f => [A, B].map(d => (Date.now() - fs.statSync(`${d}/${f}`).mtimeMs) / 36e5), idle = (f, days) => { const t = new Date(Date.now() - days * 864e5); for (const d of [A, B]) fs.utimesSync(`${d}/${f}`, t, t); const j = JSON.parse(rd(`${st}/state.json`)); j[`p/${f}`].time = +t; fs.writeFileSync(`${st}/state.json`, JSON.stringify(j)); };
-idle(f, 5); const before = rd(`${A}/${f}`); once(); once(); assert.ok(ages(f).every(h => h > 39 && h < 48), ages(f).join()); assert.equal(rd(`${A}/${f}`), before); ok('chat used in both apps stays visible in both when idle');
-idle(f, 40); once(); assert.ok(ages(f).every(h => h > 900)); ok('after 30 days it gets its real time back');
-add(`${B}/${f}`, line('back')); once(); assert.ok(ages(f).every(h => h < 1)); assert.equal(norm(`${A}/${f}`), norm(`${B}/${f}`)); ok('using it again makes it recent in both');
+const cli = l => l.replace('"entrypoint":"claude-desktop"', '"entrypoint":"cli"           ').replace('"entrypoint":"claude-desktop-3p"', '"entrypoint":"cli"              ');
+const run = (...a) => spawnSync(process.execPath, ['helper.mjs', M, st, ...a], { encoding: 'utf8' });
+const once = () => { const r = run('--once'); assert.equal(r.status, 0, r.stderr); };
+const rd = f => fs.readFileSync(f, 'utf8'), put = (f, ...l) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, l.join('')); }, add = (f, ...l) => fs.appendFileSync(f, l.join(''));
+const wait = ms => new Promise(r => setTimeout(r, ms)), ok = m => console.log('ok  ' + m);
+const age = f => (Date.now() - fs.statSync(f).mtimeMs) / 36e5, setAge = (f, h) => { const t = new Date(Date.now() - h * 36e5); fs.utimesSync(f, t, t); };
+
+// labels
+const snap = '{"type":"queue-operation"}\n';
+put(`${P}/a.jsonl`, snap, line(1), line(2)); put(`${P}/3p.jsonl`, line(1, 'claude-desktop-3p')); put(`${P}/v.jsonl`, line(1, 'claude-vscode'), line(2)); once();
+assert.equal(rd(`${P}/a.jsonl`), snap + cli(line(1)) + line(2)); assert.equal(rd(`${P}/3p.jsonl`), cli(line(1, 'claude-desktop-3p'))); ok('only the first label changes, same length, chat text untouched');
+assert.equal(rd(`${P}/v.jsonl`), line(1, 'claude-vscode') + line(2)); ok('chats already listed are left alone');
+const nested = JSON.stringify({ tool: { entrypoint: 'claude-desktop' }, entrypoint: 'claude-desktop' }) + '\n'; put(`${P}/n.jsonl`, nested); once();
+{ const o = JSON.parse(rd(`${P}/n.jsonl`)); assert.equal(o.entrypoint, 'cli'); assert.equal(o.tool.entrypoint, 'claude-desktop'); } ok('a label inside other data is not touched');
+put(`${P}/h.jsonl`, line(1).slice(0, 40)); once(); assert.equal(rd(`${P}/h.jsonl`), line(1).slice(0, 40)); add(`${P}/h.jsonl`, line(1).slice(40)); once(); assert.equal(rd(`${P}/h.jsonl`), cli(line(1))); ok('half-written line waits until complete');
+const big = JSON.stringify({ x: 'y'.repeat(20 << 20) }) + '\n'; put(`${P}/big.jsonl`, big, line(1)); once(); assert.ok(rd(`${P}/big.jsonl`) === big + cli(line(1))); ok('a 20 MB first line is handled');
+put(`${P}/s1/subagents/agent-1.jsonl`, line(1)); once(); assert.equal(rd(`${P}/s1/subagents/agent-1.jsonl`), line(1)); ok('subagent logs are not touched');
+
+// times
+put(`${P}/o.jsonl`, line(1)); setAge(`${P}/o.jsonl`, 240); put(`${P}/o2.jsonl`, line(1)); setAge(`${P}/o2.jsonl`, 480); once(); once();
+assert.ok([age(`${P}/o.jsonl`), age(`${P}/o2.jsonl`)].every(h => h > 39 && h < 48)); assert.ok(age(`${P}/o.jsonl`) < age(`${P}/o2.jsonl`)); ok('idle chats stay inside the 48h window, in order');
+{ const j = JSON.parse(rd(`${st}/times.json`)); j['p/o.jsonl'].real -= 30 * 864e5; put(`${st}/times.json`, JSON.stringify(j)); } once(); assert.ok(age(`${P}/o.jsonl`) > 900); once(); assert.ok(age(`${P}/o.jsonl`) > 900); ok('after 30 days a chat gets its real time back');
+add(`${P}/o2.jsonl`, line(2)); once(); assert.ok(age(`${P}/o2.jsonl`) < 1); assert.ok(!JSON.parse(rd(`${st}/times.json`))['p/o2.jsonl']); ok('a chat used again is recent again');
+put(`${P}/y.jsonl`, line(1)); setAge(`${P}/y.jsonl`, 5); once(); assert.ok(Math.abs(age(`${P}/y.jsonl`) - 5) < .1); ok('changing a label does not make a chat look recent');
+
+// live, while an app keeps writing
+const w = spawn(process.execPath, ['-e', `const fs=require('fs');let i=0;const t=setInterval(()=>{for(let k=0;k<50;k++)fs.appendFileSync(${JSON.stringify(`${P}/live.jsonl`)},JSON.stringify({n:i++,entrypoint:'claude-desktop'})+'\\n');if(i>=5000)clearInterval(t)},20)`]);
+const par = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e3)']), h = spawn(process.execPath, ['helper.mjs', M, st, '--parent', String(par.pid)]);
+await new Promise(r => w.on('exit', r)); await wait(1500);
+const rows = rd(`${P}/live.jsonl`).trim().split('\n').map(l => JSON.parse(l)); assert.equal(rows.length, 5000); assert.ok(rows.every((r, i) => r.n === i)); assert.equal(rows[0].entrypoint, 'cli'); ok('live: label changed while the app was writing, no line lost');
+assert.equal(run('--once').status, 3); ok('second helper refuses to start');
+par.kill(); await wait(2500); assert.equal(h.exitCode, 0); ok('helper stops when Claude Duo closes');
+
+// one-time move from version 1
+const O = `${T}/old`, B = `${T}/backup`, OP = `${O}/projects/p`, short = l => l.replaceAll('"entrypoint":"claude-desktop"', '"entrypoint":"cli"');
+put(`${P}/m1.jsonl`, line(1), line(2)); put(`${OP}/m1.jsonl`, short(line(1)));                       // main is ahead
+put(`${P}/m2.jsonl`, short(line(1))); put(`${OP}/m2.jsonl`, line(1), line(2), line(3));                // old is ahead
+put(`${OP}/m3.jsonl`, line(1)); put(`${OP}/m3/subagents/agent-9.jsonl`, line(9));                      // only in old
+put(`${P}/m4.jsonl`, line(1), line('x')); put(`${OP}/m4.jsonl`, line(1), line('y'));                   // two versions
+put(`${OP}/gone.jsonl`, line(1)); put(`${OP}/gone/tool-results/r.txt`, 'r');                           // deleted in main
+put(`${M}/projects/p/memory/MEMORY.md`, 'main'); put(`${OP}/memory/MEMORY.md`, 'old'); put(`${OP}/memory/note.md`, 'note');
+put(`${O}/file-history/m3/f@v1`, 'v1'); put(`${M}/skills/s/SKILL.md`, 'skill'); fs.symlinkSync(path.resolve(M, 'skills'), path.resolve(O, 'skills'), 'junction');
+put(`${M}/sessions/1.json`, '{"mirroredBy":"claude-duo"}'); put(`${M}/sessions/2.json`, '{"pid":2}');
+put(`${st}/state.json`, JSON.stringify({ 'p/gone.jsonl': { origin: 'a', a: 9, b: 9, paused: 'original deleted' } }));
+{ const r = run('--merge', O, B); assert.equal(r.status, 0, r.stderr); }
+assert.equal(rd(`${P}/m1.jsonl`), line(1) + line(2)); assert.equal(rd(`${P}/m2.jsonl`), short(line(1)) + line(2) + line(3)); ok('move: the longer version of each chat wins');
+assert.equal(rd(`${P}/m3.jsonl`), line(1)); assert.equal(rd(`${P}/m3/subagents/agent-9.jsonl`), line(9)); assert.equal(rd(`${M}/file-history/m3/f@v1`), 'v1'); assert.equal(rd(`${P}/memory/note.md`), 'note'); ok('move: chats, subagent logs, history and memory come along');
+assert.equal(rd(`${P}/m4.jsonl`), line(1) + line('x')); assert.equal(rd(`${P}/memory/MEMORY.md`), 'main'); assert.equal(rd(`${B}/duo/projects/p/m4.jsonl`), line(1) + line('y')); assert.match(rd(`${st}/helper.log`), /two versions.*m4/); ok('move: two different versions, main kept, other in the backup');
+assert.ok(!fs.existsSync(`${P}/gone.jsonl`) && !fs.existsSync(`${P}/gone`)); ok('move: chats deleted in the main app stay deleted');
+assert.equal(rd(`${B}/main/projects/p/m2.jsonl`), short(line(1))); assert.ok(!fs.existsSync(O) && !fs.existsSync(`${st}/state.json`)); assert.ok(fs.existsSync(`${M}/skills/s/SKILL.md`) && !fs.existsSync(`${B}/duo/skills`)); ok('move: both folders backed up, linked skills untouched');
+assert.deepEqual(fs.readdirSync(`${M}/sessions`), ['2.json']); ok('move: old running records cleared');
 fs.rmSync(T, { recursive: true, force: true }); console.log('all passed');
