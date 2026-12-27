@@ -1,0 +1,11 @@
+# Local data that must never be published
+.claude/
+.claude-work/
+*.jsonl
+*.log
+*.pid
+state.json
+settings.json
+settings.local.json
+.env*
+node_modules/
