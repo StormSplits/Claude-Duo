@@ -25,6 +25,7 @@ Claude Duo opens a **second copy of the app you already have installed**, with a
 
 - **Two accounts at once.** Your original app stays as it is. The second one has its own profile and login.
 - **Live two-way mirroring.** A small background process checks for new chat lines every second and passes them on in both directions.
+- **Chats stay visible.** Claude hides chats from outside the app after 48 hours without activity. Claude Duo keeps mirrored chats listed for 30 days, including chats you use in both apps.
 - **No tokens used by mirroring.** It only copies local files and makes no network calls. Tokens are used only when you send a message, by the account you send it from.
 - **Easy to tell apart.** The second app gets its own icon, taskbar button and tray icon.
 - **No console window.** One EXE starts everything, and the mirror stops shortly after you close the second app.
@@ -68,6 +69,8 @@ flowchart LR
 
 **The mirror** (`mirror.mjs`) copies Claude Code chat files between the two folders. The desktop app lists chats started in a terminal, so each copy is labelled as a terminal chat, and the other app shows it. The mirror also passes on which chats are currently running.
 
+To keep quiet chats listed, the mirror adjusts the "last modified" time of their files. This applies to its own copies and, for chats used in both apps, to both files. The chat content is not changed, and the real time is put back after 30 days.
+
 It is built to protect your chats:
 
 - Only complete lines are copied, never half-written ones.
@@ -96,7 +99,8 @@ Mirroring does make chats from each account readable in the other app. If you co
 
 - Only Claude Code chats are mirrored, not regular Claude chats.
 - Only the main chat is mirrored. Separate subagent logs are not.
-- Chats idle for more than 30 days are copied but may not be listed in the other app.
+- Chats idle for more than 30 days are still copied, but Claude may stop listing them until you use them again.
+- While a chat is running in one app, the other shows it but won't let you take it over until it finishes.
 - Every chat is stored twice, so it takes up twice the disk space.
 - Avoid sending messages in the same chat from both apps at the same time.
 - The tray icon's right-click menu, notifications and text inside the window still say "Claude".
@@ -132,6 +136,8 @@ node test.mjs
 
 - **"The Claude desktop app was not found"**: install or update the Claude desktop app, then try again.
 - **Chats are not showing up**: check that Node.js is installed, then look in `%LOCALAPPDATA%\ClaudeDuo\mirror.log`. A line starting with `paused` names a chat that is no longer mirrored, and why.
+- **A chat is missing from one app**: it may have been idle for more than 30 days. Send a message in it from the app that still lists it.
+- **You replaced the EXE with a newer version**: quit the second app from its tray icon, wait about a minute, then open the new `Claude Duo.exe`. The old version keeps running until then.
 - **The icon went back to Claude's**: close the second app and open it with `Claude Duo.exe`.
 
 Logs contain folder names from your computer. Remove anything private before posting them in an issue.

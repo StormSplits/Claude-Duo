@@ -40,4 +40,9 @@ const big = JSON.stringify({ x: 'y'.repeat(20 << 20), entrypoint: 'claude-deskto
 const par = spawn(process.execPath, ['-e', 'setInterval(()=>{},1e3)']); const q = spawn(process.execPath, ['mirror.mjs', a, b, st, '--parent', String(par.pid)]); await wait(1500); assert.equal(q.exitCode, null); par.kill(); await wait(2500); assert.equal(q.exitCode, 0); ok('mirror stops when Claude Duo closes'); // random back-and-forth: both sides must always end up equal
 const norm = f => rd(f).replaceAll('"entrypoint":"claude-desktop"', '"entrypoint":"cli"'); const f = `${randomUUID()}.jsonl`; add(`${B}/${f}`, line(0));
 for (let i = 0; i < 12; i++) { once(); add(`${Math.random() < .5 ? A : B}/${f}`, line(i), line(i + .5)); } once(); assert.equal(norm(`${A}/${f}`), norm(`${B}/${f}`)); assert.equal(rd(`${A}/${f}`).split('\n').length, 26); ok('random turns on both sides stay identical');
+// used in both apps, then idle
+const ages = f => [A, B].map(d => (Date.now() - fs.statSync(`${d}/${f}`).mtimeMs) / 36e5), idle = (f, days) => { const t = new Date(Date.now() - days * 864e5); for (const d of [A, B]) fs.utimesSync(`${d}/${f}`, t, t); const j = JSON.parse(rd(`${st}/state.json`)); j[`p/${f}`].time = +t; fs.writeFileSync(`${st}/state.json`, JSON.stringify(j)); };
+idle(f, 5); const before = rd(`${A}/${f}`); once(); once(); assert.ok(ages(f).every(h => h > 39 && h < 48), ages(f).join()); assert.equal(rd(`${A}/${f}`), before); ok('chat used in both apps stays visible in both when idle');
+idle(f, 40); once(); assert.ok(ages(f).every(h => h > 900)); ok('after 30 days it gets its real time back');
+add(`${B}/${f}`, line('back')); once(); assert.ok(ages(f).every(h => h < 1)); assert.equal(norm(`${A}/${f}`), norm(`${B}/${f}`)); ok('using it again makes it recent in both');
 fs.rmSync(T, { recursive: true, force: true }); console.log('all passed');

@@ -146,11 +146,17 @@ function syncChat(key) {
     e[from] += buf.length; e[to] += out.length; dirty = true;
     if (from !== e.origin) e.continued = true;
   }
+  e.time = st[from].mtimeMs;
   look(); keepTime(e, files, st);
 }
-function keepTime(e, files, st) { // only on pure copies; a chat in use on both sides keeps its real times
+function keepTime(e, files, st) {
+  if (!st.a || !st.b) return;
   const copy = other[e.origin];
-  if (!e.continued && st.a && st.b) setTime(files[copy], st[copy], st[e.origin].mtimeMs);
+  if (!e.continued) return setTime(files[copy], st[copy], st[e.origin].mtimeMs);
+  // Used in both apps: either may list it as a terminal chat, so once idle keep both files
+  // visible. The real time is in our records, because the files no longer show it.
+  if (!e.time) { e.time = Math.max(st.a.mtimeMs, st.b.mtimeMs); dirty = true; }
+  if (Date.now() - e.time >= 40 * HOUR) for (const x of ['a', 'b']) setTime(files[x], st[x], e.time);
 }
 
 function syncRunning(from) { // lets the other app show a chat as running and refuse to take it over
